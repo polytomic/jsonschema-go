@@ -253,6 +253,7 @@ func checkSchemaSetup(params InterceptSchemaParams) (bool, error) {
 //		CollectDefinitions
 //		DefinitionsPrefix
 //		PropertyNameTag
+//		WithNullabilityPolicy
 //		InterceptNullability
 //		InterceptType
 //		InterceptProperty
@@ -326,7 +327,7 @@ func removeNull(t *Type) {
 	}
 }
 
-func (r *Reflector) reflectDefer(defName string, typeString refl.TypeString, rc *ReflectContext, schema Schema, keepType bool) Schema {
+func (r *Reflector) reflectDefer(defName string, typeString refl.TypeString, rc *ReflectContext, schema Schema) Schema {
 	if rc.RootNullable && len(rc.Path) == 0 {
 		schema.AddType(Null)
 	}
@@ -372,11 +373,6 @@ func (r *Reflector) reflectDefer(defName string, typeString refl.TypeString, rc 
 
 	s := ref.Schema()
 	rc.definitions[*s.Ref] = &schema
-
-	if keepType {
-		s.Type = schema.Type
-	}
-
 	s.ReflectType = schema.ReflectType
 
 	return s
@@ -404,7 +400,7 @@ func (r *Reflector) checkTitle(v reflect.Value, s *Struct, schema *Schema) {
 	}
 }
 
-func (r *Reflector) reflect(i interface{}, rc *ReflectContext, keepType bool, parent *Schema) (schema Schema, err error) {
+func (r *Reflector) reflect(i interface{}, rc *ReflectContext, isProperty bool, parent *Schema) (schema Schema, err error) {
 	var (
 		t          = reflect.TypeOf(i)
 		v          = reflect.ValueOf(i)
@@ -428,7 +424,7 @@ func (r *Reflector) reflect(i interface{}, rc *ReflectContext, keepType bool, pa
 			return
 		}
 
-		schema = r.reflectDefer(defName, typeString, rc, schema, keepType)
+		schema = r.reflectDefer(defName, typeString, rc, schema)
 	}()
 
 	if t == nil || t == typeOfEmptyInterface {
@@ -438,10 +434,7 @@ func (r *Reflector) reflect(i interface{}, rc *ReflectContext, keepType bool, pa
 	schema.ReflectType = t
 	schema.Parent = parent
 
-	if (t.Kind() == reflect.Ptr && t.Elem() != typeOfJSONRawMsg) || (s != nil && s.Nullable) {
-		schema.AddType(Null)
-	}
-
+	pointer := t.Kind() == reflect.Ptr && t.Elem() != typeOfJSONRawMsg
 	t = refl.DeepIndirect(t)
 
 	if t == nil || t == typeOfEmptyInterface {
@@ -465,6 +458,13 @@ func (r *Reflector) reflect(i interface{}, rc *ReflectContext, keepType bool, pa
 			typeString = refl.GoType(t)
 			defName = r.defName(rc, t)
 		}
+	}
+
+	// A pointer to a named type belongs to the field, not the definition.
+	// Apply its nullability once we know whether the property is a reference.
+	inline := defName == "" || rc.InlineRefs || r.inlineDefinition[typeString]
+	if (pointer && (!isProperty || inline || t.Kind() == reflect.Interface)) || (s != nil && s.Nullable) {
+		schema.AddType(Null)
 	}
 
 	if len(rc.Path) == 1 {
@@ -1198,7 +1198,11 @@ func (r *Reflector) walkProperties(v reflect.Value, parent *Schema, rc *ReflectC
 			def = rc.definitions[*propertySchema.Ref]
 		}
 
-		checkNullability(&propertySchema, def, rc, ft, omitEmpty, nullable)
+		checkNullability(&propertySchema, def, rc, NullabilityParams{
+			Field:     field,
+			Required:  required,
+			OmitEmpty: omitEmpty,
+		}, nullable)
 
 		// Parse using the value's type and items, but set tags only on this field.
 		valueSchema := &propertySchema
@@ -1230,11 +1234,9 @@ func (r *Reflector) walkProperties(v reflect.Value, parent *Schema, rc *ReflectC
 
 		if def == nil && propertySchema.Ref == nil {
 			reflectEnum(rc, &propertySchema, "", field.Tag, fieldVal)
-		}
-
-		// Remove temporary kept type from referenced schema.
-		if propertySchema.Ref != nil {
-			propertySchema.Type = nil
+			if propertySchema.HasType(Null) && len(propertySchema.Enum) > 0 {
+				propertySchema.Enum = nullableEnum(propertySchema.Enum)
+			}
 		}
 
 		if rc.interceptProp != nil {
@@ -1362,82 +1364,70 @@ func checkInlineValue(propertySchema *Schema, field reflect.StructField, tag str
 	return nil
 }
 
-// checkNullability checks Go semantic conditions and adds null type to schemas when appropriate.
-//
-// Presence of `omitempty` field tag disables nullability for the reason that marshaled value
-// would be absent instead of having `null`.
-//
-// Shared definitions (used by $ref) are not nullable by default, so that they can be set to nullable
-// where necessary with `"anyOf":[{"type":"null"},{"$ref":"..."}]` (see ReflectContext.EnvelopNullability).
-//
-// Nullability cases include:
-//   - Array, slice accepts `null` as a value.
-//   - Object without properties, it is a map, and it accepts `null` as a value.
-//   - Pointer type.
-func checkNullability(propertySchema, def *Schema, rc *ReflectContext, ft reflect.Type, omitEmpty bool, nullable *bool) {
-	in := InterceptNullabilityParams{
-		Context:    rc,
-		OrigSchema: *propertySchema,
-		Schema:     propertySchema,
-		Type:       ft,
-		OmitEmpty:  omitEmpty,
+func inferNullability(prop *Schema, ft reflect.Type, omitEmpty, envelop bool) bool {
+	if prop.HasType(Null) {
+		return true
 	}
-
-	defer func() {
-		if rc.InterceptNullability != nil {
-			rc.InterceptNullability(in)
-		}
-	}()
-
-	if nullable != nil {
-		if *nullable {
-			propertySchema.AddType(Null)
-
-			in.NullAdded = true
-		} else if propertySchema.Ref == nil && propertySchema.HasType(Null) {
-			propertySchema.RemoveType(Null)
-
-			in.NullAdded = false
-		}
-
-		return
-	}
-
 	if omitEmpty {
-		return
+		return false
+	}
+	if prop.Ref != nil {
+		return envelop && (ft.Kind() == reflect.Ptr || ft.Kind() == reflect.Slice || ft.Kind() == reflect.Map)
 	}
 
-	if propertySchema.HasType(Array) ||
-		(propertySchema.HasType(Object) && len(propertySchema.Properties) == 0 && propertySchema.Ref == nil) {
-		propertySchema.AddType(Null)
+	return prop.HasType(Array) || (prop.HasType(Object) && len(prop.Properties) == 0) ||
+		(ft.Kind() == reflect.Ptr && ft.Elem() != typeOfJSONRawMsg)
+}
 
-		in.NullAdded = true
-	}
-
-	if ft.Kind() == reflect.Ptr && propertySchema.Ref == nil && ft.Elem() != typeOfJSONRawMsg {
-		propertySchema.AddType(Null)
-
-		in.NullAdded = true
-	}
-
-	if propertySchema.Ref != nil && ft.Kind() != reflect.Struct {
-		if def == nil {
-			def = new(Schema)
-		}
-
-		in.RefDef = def
-
-		if (def.HasType(Array) || def.HasType(Object) || ft.Kind() == reflect.Ptr) && !def.HasType(Null) {
-			if rc.EnvelopNullability {
-				refSchema := *propertySchema
-				propertySchema.Ref = nil
-				propertySchema.AnyOf = []SchemaOrBool{
-					Null.ToSchemaOrBool(),
-					refSchema.ToSchemaOrBool(),
-				}
-			}
+func checkNullability(prop, def *Schema, rc *ReflectContext, p NullabilityParams, explicit *bool) {
+	var nullable bool
+	if explicit != nil {
+		nullable = *explicit
+	} else {
+		p.Inferred = inferNullability(prop, p.Field.Type, p.OmitEmpty, rc.EnvelopNullability)
+		nullable = p.Inferred
+		if rc.nullabilityPolicy != nil {
+			nullable = rc.nullabilityPolicy(p)
 		}
 	}
+
+	orig := *prop
+	if nullable {
+		prop.AddType(Null)
+	} else if prop.HasType(Null) {
+		prop.RemoveType(Null)
+	}
+
+	if rc.InterceptNullability != nil {
+		rc.InterceptNullability(InterceptNullabilityParams{
+			Context:    rc,
+			OrigSchema: orig,
+			Schema:     prop,
+			Type:       p.Field.Type,
+			OmitEmpty:  p.OmitEmpty,
+			NullAdded:  nullable,
+			RefDef:     def,
+		})
+	}
+
+	// A sibling type cannot widen a reference. Apply the final decision on
+	// this property only, including changes made by the interceptor.
+	if prop.Ref != nil && prop.HasType(Null) {
+		ref := Schema{Ref: prop.Ref}
+		prop.Ref, prop.Type = nil, nil
+		prop.WithAnyOf(Null.ToSchemaOrBool(), ref.ToSchemaOrBool())
+	}
+}
+
+// The enum constraint must also accept null. The caller may reuse its slice.
+func nullableEnum(values []interface{}) []interface{} {
+	for _, value := range values {
+		if value == nil {
+			return values
+		}
+	}
+
+	return append(values[:len(values):len(values)], nil)
 }
 
 func reflectExamples(rc *ReflectContext, valueSchema, propertySchema *Schema, field reflect.StructField) error {

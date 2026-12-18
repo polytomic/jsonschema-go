@@ -198,6 +198,25 @@ Additional centralized configuration is available with
 * [`PropertyNameMapping`](https://pkg.go.dev/github.com/swaggest/jsonschema-go#PropertyNameMapping) explicit name mapping instead field tags.
 * [`ProcessWithoutTags`](https://pkg.go.dev/github.com/swaggest/jsonschema-go#ProcessWithoutTags) enables processing fields without any tags specified.
 
+### Property nullability
+
+`required:"true"` controls whether the key must be present. Use `nullable:"true"`
+or `nullable:"false"` to control whether its value may be `null`. A nullable
+reference uses `anyOf` at the property, leaving the shared definition unchanged.
+Set `ReflectContext.EnvelopNullability` to infer nullability for references too.
+
+Use `WithNullabilityPolicy` to change the default for untagged properties. For
+example, to disallow inferred nulls on required properties:
+
+```go
+s, err := r.Reflect(input, jsonschema.WithNullabilityPolicy(func(p jsonschema.NullabilityParams) bool {
+    return !p.Required && p.Inferred
+}))
+```
+
+An explicit `nullable` tag bypasses the policy. `InterceptNullability` still
+runs for every property and can modify the result before references are wrapped.
+
 ### Virtual structure
 
 Sometimes it is impossible to define a static Go `struct`, for example when fields are only known at runtime.

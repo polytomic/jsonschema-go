@@ -2205,6 +2205,25 @@ func TestReflector_Reflect_ptrDefault(t *testing.T) {
 	}`, s)
 }
 
+func TestReflector_Reflect_refAnnotations(t *testing.T) {
+	var input struct {
+		Mode    Discover  `json:"mode" description:"First mode" default:"all" example:"none"`
+		Limited Discover  `json:"limited" description:"Limited mode" maxLength:"3"`
+		Clear   *Discover `json:"clear" description:"Clear mode" nullable:"true"`
+	}
+
+	var r jsonschema.Reflector
+
+	s, err := r.Reflect(input, jsonschema.AllowRefAnnotations)
+	require.NoError(t, err)
+	assertjson.EqMarshal(t, `{
+	  "mode":{"$ref":"#/definitions/JsonschemaGoTestDiscover","description":"First mode","default":"all","examples":["none"]},
+	  "limited":{"allOf":[{"$ref":"#/definitions/JsonschemaGoTestDiscover"}],"description":"Limited mode","maxLength":3},
+	  "clear":{"anyOf":[{"type":"null"},{"$ref":"#/definitions/JsonschemaGoTestDiscover"}],"description":"Clear mode"}
+	}`, s.Properties)
+	assertjson.EqMarshal(t, `{"enum":["all","none"],"type":"string"}`, s.Definitions["JsonschemaGoTestDiscover"])
+}
+
 func TestReflector_Reflect_referenceInterceptors(t *testing.T) {
 	var input struct {
 		Bare    Discover `json:"bare"`

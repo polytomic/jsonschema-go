@@ -194,9 +194,9 @@ func checkSchemaSetup(params InterceptSchemaParams) (bool, error) {
 //	   SpecialString string `json:"specialString" pattern:"^[a-z]{4}$" minLength:"4" maxLength:"4"`
 //	}
 //
-// When a property has both a reference and local keywords, Reflect puts the
-// reference in allOf so draft-07 validators honor the local keywords. To
-// customize the shared definition, use RawExposer, Exposer or Preparer.
+// By default, Reflect wraps references with local keywords in allOf for
+// draft-07. AllowRefAnnotations keeps annotations beside the reference.
+// To customize the shared definition, use RawExposer, Exposer or Preparer.
 //
 // These tags can be used:
 //   - `title`, https://json-schema.org/draft-04/json-schema-validation.html#rfc.section.6.1
@@ -1259,7 +1259,7 @@ func (r *Reflector) walkProperties(v reflect.Value, parent *Schema, rc *ReflectC
 
 		// Draft-07 ignores siblings of $ref. Let interceptors customize the
 		// original reference before deciding whether it needs a wrapper.
-		if propertySchema.Ref != nil && propertySchema.hasRefSiblings() {
+		if propertySchema.Ref != nil && propertySchema.needsRefWrapper(rc.AllowRefAnnotations) {
 			var ref Schema
 
 			ref.Ref, ref.ReflectType = propertySchema.Ref, propertySchema.ReflectType
@@ -1279,8 +1279,12 @@ func (r *Reflector) walkProperties(v reflect.Value, parent *Schema, rc *ReflectC
 	return nil
 }
 
-func (s Schema) hasRefSiblings() bool {
+func (s Schema) needsRefWrapper(allowAnnotations bool) bool {
 	s.Ref, s.ReflectType, s.Parent = nil, nil, nil
+	if allowAnnotations {
+		s.Title, s.Description, s.Default, s.Examples = nil, nil, nil, nil
+		s.ReadOnly, s.WriteOnly, s.Deprecated = nil, nil, nil
+	}
 
 	// Schema omits zero values and empty collections. ExtraProperties also
 	// contributes keywords, even though it is marshaled separately.

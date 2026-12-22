@@ -85,6 +85,11 @@ use `RawExposer`, `Exposer` or `Preparer` on the type.
 Draft-07 validators ignore keywords next to `$ref`. With `allOf`, field constraints such
 as `minProperties` take effect and may reject data accepted by older generated schemas.
 
+For OpenAPI 3.1 or JSON Schema draft 2019-09 and newer, pass `jsonschema.AllowRefAnnotations`
+to `Reflect` to emit `{"$ref":"#/definitions/Mode","default":"all"}` instead.
+Fields with constraints or unrecognized keywords still use `allOf`, so draft-07
+validators enforce the same rules. Nullable references still use `anyOf`.
+
 Each tag value has to be put in double quotes (`"123"`).
 
 These tags can be used:

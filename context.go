@@ -209,6 +209,12 @@ func InlineRefs(rc *ReflectContext) {
 	rc.InlineRefs = true
 }
 
+// AllowRefAnnotations keeps field annotations beside $ref for draft 2019-09
+// and newer. Constraints still use allOf for draft-07 validators.
+func AllowRefAnnotations(rc *ReflectContext) {
+	rc.AllowRefAnnotations = true
+}
+
 // RootNullable enables nullability (by pointer) for root schema, disabled by default.
 func RootNullable(rc *ReflectContext) {
 	rc.RootNullable = true
@@ -300,6 +306,9 @@ type ReflectContext struct {
 
 	// InlineRefs tries to inline all types without making references.
 	InlineRefs bool
+
+	// AllowRefAnnotations permits annotation-only siblings of $ref.
+	AllowRefAnnotations bool
 
 	// RootRef exposes root schema as reference.
 	RootRef bool

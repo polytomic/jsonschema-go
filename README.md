@@ -85,6 +85,11 @@ use `RawExposer`, `Exposer` or `Preparer` on the type.
 Draft-07 validators ignore keywords next to `$ref`. With `allOf`, field constraints such
 as `minProperties` take effect and may reject data accepted by older generated schemas.
 
+For OpenAPI 3.1 or JSON Schema draft 2019-09 and newer, pass `jsonschema.AllowRefAnnotations`
+to `Reflect` to emit `{"$ref":"#/definitions/Mode","default":"all"}` instead.
+Fields with constraints or unrecognized keywords still use `allOf`, so draft-07
+validators enforce the same rules. Nullable references still use `anyOf`.
+
 Each tag value has to be put in double quotes (`"123"`).
 
 These tags can be used:
@@ -197,6 +202,25 @@ Additional centralized configuration is available with
 * [`StripDefinitionNamePrefix`](https://pkg.go.dev/github.com/swaggest/jsonschema-go#StripDefinitionNamePrefix) strips prefix from definition name.
 * [`PropertyNameMapping`](https://pkg.go.dev/github.com/swaggest/jsonschema-go#PropertyNameMapping) explicit name mapping instead field tags.
 * [`ProcessWithoutTags`](https://pkg.go.dev/github.com/swaggest/jsonschema-go#ProcessWithoutTags) enables processing fields without any tags specified.
+
+### Property nullability
+
+`required:"true"` controls whether the key must be present. Use `nullable:"true"`
+or `nullable:"false"` to control whether its value may be `null`. A nullable
+reference uses `anyOf` at the property, leaving the shared definition unchanged.
+Set `ReflectContext.EnvelopNullability` to infer nullability for references too.
+
+Use `WithNullabilityPolicy` to change the default for untagged properties. For
+example, to disallow inferred nulls on required properties:
+
+```go
+s, err := r.Reflect(input, jsonschema.WithNullabilityPolicy(func(p jsonschema.NullabilityParams) bool {
+    return !p.Required && p.Inferred
+}))
+```
+
+An explicit `nullable` tag bypasses the policy. `InterceptNullability` still
+runs for every property and can modify the result before references are wrapped.
 
 ### Virtual structure
 

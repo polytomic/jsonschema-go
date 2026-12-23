@@ -81,6 +81,23 @@ type InterceptPropParams struct {
 	Processed      bool
 }
 
+// NullabilityParams describes a property without an explicit nullable tag.
+type NullabilityParams struct {
+	Field     reflect.StructField
+	Required  bool
+	OmitEmpty bool
+	Inferred  bool
+}
+
+// WithNullabilityPolicy sets the default nullability of properties. Return
+// p.Inferred to keep the reflector's decision. An explicit nullable tag bypasses
+// the policy. InterceptNullability still runs after the decision is applied.
+func WithNullabilityPolicy(policy func(NullabilityParams) bool) func(*ReflectContext) {
+	return func(rc *ReflectContext) {
+		rc.nullabilityPolicy = policy
+	}
+}
+
 // InterceptNullabilityParams defines InterceptNullabilityFunc parameters.
 type InterceptNullabilityParams struct {
 	Context    *ReflectContext
@@ -192,6 +209,12 @@ func InlineRefs(rc *ReflectContext) {
 	rc.InlineRefs = true
 }
 
+// AllowRefAnnotations keeps field annotations beside $ref for draft 2019-09
+// and newer. Constraints still use allOf for draft-07 validators.
+func AllowRefAnnotations(rc *ReflectContext) {
+	rc.AllowRefAnnotations = true
+}
+
 // RootNullable enables nullability (by pointer) for root schema, disabled by default.
 func RootNullable(rc *ReflectContext) {
 	rc.RootNullable = true
@@ -277,11 +300,15 @@ type ReflectContext struct {
 	//   _ struct{} `header:"_" additionalProperties:"false"`.
 	UnnamedFieldWithTag bool
 
-	// EnvelopNullability enables `anyOf` enveloping of "type":"null" instead of injecting into definition.
+	// EnvelopNullability enables inferred nullability for referenced properties.
+	// Explicitly nullable references always use anyOf, independently of this flag.
 	EnvelopNullability bool
 
 	// InlineRefs tries to inline all types without making references.
 	InlineRefs bool
+
+	// AllowRefAnnotations permits annotation-only siblings of $ref.
+	AllowRefAnnotations bool
 
 	// RootRef exposes root schema as reference.
 	RootRef bool
@@ -308,6 +335,7 @@ type ReflectContext struct {
 	InterceptProperty InterceptPropertyFunc
 
 	interceptProp        InterceptPropFunc
+	nullabilityPolicy    func(NullabilityParams) bool
 	InterceptNullability InterceptNullabilityFunc
 
 	// SkipNonConstraints disables parsing of `default` and `example` field tags.

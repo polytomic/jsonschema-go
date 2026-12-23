@@ -1309,7 +1309,7 @@ func TestReflector_Reflect_namedSlice(t *testing.T) {
 
 	assertjson.EqualMarshal(t, []byte(`{
 	  "definitions":{
-		"JsonschemaGoTestPanicType":{"items":{"type":"string"},"type":["array","null"]}
+		"JsonschemaGoTestPanicType":{"items":{"type":"string"},"type":"array"}
 	  },
 	  "properties":{
 		"ip_policy":{
@@ -1378,16 +1378,16 @@ func TestInterceptNullability(t *testing.T) {
 			"deathDate":{"type":["null","string"],"format":"date"},
 			"deletedAt":{"type":["null","string"],"format":"date-time"},
 			"enumed":{"$ref":"#/definitions/JsonschemaGoTestEnumed"},
-			"enumedPtr":{"$ref":"#/definitions/JsonschemaGoTestEnumed"},
+			"enumedPtr":{"anyOf":[{"type":"null"},{"$ref":"#/definitions/JsonschemaGoTestEnumed"}]},
 			"firstName":{"type":"string"},"height":{"type":"integer"},
 			"lastName":{"type":"string"},"meta":{"type":"null"},
 			"role":{"description":"The role of person.","type":"string"}
 		  },
-		  "type":["object","null"]
+		  "type":"object"
 		}
 	  },
 	  "properties":{
-		"chiefOfMorale":{"$ref":"#/definitions/JsonschemaGoTestPerson"},
+		"chiefOfMorale":{"anyOf":[{"type":"null"},{"$ref":"#/definitions/JsonschemaGoTestPerson"}]},
 		"employees":{"items":{"$ref":"#/definitions/JsonschemaGoTestPerson"},"type":"array"}
 	  },
 	  "type":"object"
@@ -1854,6 +1854,97 @@ func TestReflector_Reflect_nullable(t *testing.T) {
 	}`, s)
 }
 
+func TestReflector_Reflect_fieldNullability(t *testing.T) {
+	type Words []string
+	type Counts map[string]int
+
+	var r jsonschema.Reflector
+	for _, input := range []interface{}{
+		struct {
+			Mode   *Discover `json:"mode,omitempty" nullable:"true" description:"Override" default:"none" example:"all"`
+			Base   Discover  `json:"base"`
+			List   Words     `json:"list" nullable:"true"`
+			Items  Words     `json:"items" nullable:"false"`
+			Map    Counts    `json:"map" nullable:"true"`
+			Counts Counts    `json:"counts" nullable:"false"`
+		}{},
+		struct {
+			Base   Discover  `json:"base"`
+			Mode   *Discover `json:"mode,omitempty" nullable:"true" description:"Override" default:"none" example:"all"`
+			Items  Words     `json:"items" nullable:"false"`
+			List   Words     `json:"list" nullable:"true"`
+			Counts Counts    `json:"counts" nullable:"false"`
+			Map    Counts    `json:"map" nullable:"true"`
+		}{},
+	} {
+		s, err := r.Reflect(input)
+		require.NoError(t, err)
+		assertjson.EqMarshal(t, `{
+		  "type":"object",
+		  "definitions":{
+		    "JsonschemaGoTestDiscover":{"type":"string","enum":["all","none"]},
+		    "JsonschemaGoTestWords":{"type":"array","items":{"type":"string"}},
+		    "JsonschemaGoTestCounts":{"type":"object","additionalProperties":{"type":"integer"}}
+		  },
+		  "properties":{
+		    "base":{"$ref":"#/definitions/JsonschemaGoTestDiscover"},
+		    "mode":{"description":"Override","default":"none","examples":["all"],
+		      "anyOf":[{"type":"null"},{"$ref":"#/definitions/JsonschemaGoTestDiscover"}]},
+		    "items":{"$ref":"#/definitions/JsonschemaGoTestWords"},
+		    "list":{"anyOf":[{"type":"null"},{"$ref":"#/definitions/JsonschemaGoTestWords"}]},
+		    "counts":{"$ref":"#/definitions/JsonschemaGoTestCounts"},
+		    "map":{"anyOf":[{"type":"null"},{"$ref":"#/definitions/JsonschemaGoTestCounts"}]}
+		  }
+		}`, s)
+	}
+}
+
+func TestReflector_Reflect_nullableInlineEnum(t *testing.T) {
+	var input struct {
+		Mode     string `json:"mode" enum:"all,none" nullable:"true"`
+		Existing string `json:"existing" enum:"[\"all\",null]" nullable:"true"`
+		Strict   string `json:"strict" enum:"all,none"`
+	}
+	s, err := (&jsonschema.Reflector{}).Reflect(input)
+	require.NoError(t, err)
+	assertjson.EqMarshal(t, `{
+	  "mode":{"type":["string","null"],"enum":["all","none",null]},
+	  "existing":{"type":["string","null"],"enum":["all",null]},
+	  "strict":{"type":"string","enum":["all","none"]}
+	}`, s.Properties)
+}
+
+func TestWithNullabilityPolicy(t *testing.T) {
+	var input struct {
+		List      []string       `json:"list" required:"true"`
+		Optional  map[string]int `json:"optional"`
+		Mode      Discover       `json:"mode,omitempty"`
+		Clearable *Discover      `json:"clearable" required:"true" nullable:"true"`
+		Strict    *Discover      `json:"strict" nullable:"false"`
+	}
+	var r jsonschema.Reflector
+	s, err := r.Reflect(input)
+	require.NoError(t, err)
+	assert.True(t, s.Properties["list"].TypeObject.HasType(jsonschema.Null))
+	assert.NotNil(t, s.Properties["mode"].TypeObject.Ref)
+
+	var seen []string
+	s, err = r.Reflect(input, jsonschema.WithNullabilityPolicy(func(p jsonschema.NullabilityParams) bool {
+		seen = append(seen, p.Field.Name)
+		return p.OmitEmpty || (!p.Required && p.Inferred)
+	}))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"List", "Optional", "Mode"}, seen)
+	assert.Equal(t, []string{"list", "clearable"}, s.Required)
+	assertjson.EqMarshal(t, `{
+	  "list":{"type":"array","items":{"type":"string"}},
+	  "optional":{"type":["object","null"],"additionalProperties":{"type":"integer"}},
+	  "mode":{"anyOf":[{"type":"null"},{"$ref":"#/definitions/JsonschemaGoTestDiscover"}]},
+	  "clearable":{"anyOf":[{"type":"null"},{"$ref":"#/definitions/JsonschemaGoTestDiscover"}]},
+	  "strict":{"$ref":"#/definitions/JsonschemaGoTestDiscover"}
+	}`, s.Properties)
+}
+
 func TestReflector_Reflect_customTags(t *testing.T) {
 	r := jsonschema.Reflector{}
 
@@ -2104,7 +2195,7 @@ func TestReflector_Reflect_ptrDefault(t *testing.T) {
 	require.NoError(t, err)
 	assertjson.EqMarshal(t, `{
 	  "definitions":{
-		"JsonschemaGoTestDiscover":{"enum":["all","none"],"type":["null","string"]}
+		"JsonschemaGoTestDiscover":{"enum":["all","none"],"type":"string"}
 	  },
 	  "properties":{
 		"discover":{"allOf":[{"$ref":"#/definitions/JsonschemaGoTestDiscover"}],"default":"all"},
@@ -2112,6 +2203,25 @@ func TestReflector_Reflect_ptrDefault(t *testing.T) {
 	  },
 	  "type":"object"
 	}`, s)
+}
+
+func TestReflector_Reflect_refAnnotations(t *testing.T) {
+	var input struct {
+		Mode    Discover  `json:"mode" description:"First mode" default:"all" example:"none"`
+		Limited Discover  `json:"limited" description:"Limited mode" maxLength:"3"`
+		Clear   *Discover `json:"clear" description:"Clear mode" nullable:"true"`
+	}
+
+	var r jsonschema.Reflector
+
+	s, err := r.Reflect(input, jsonschema.AllowRefAnnotations)
+	require.NoError(t, err)
+	assertjson.EqMarshal(t, `{
+	  "mode":{"$ref":"#/definitions/JsonschemaGoTestDiscover","description":"First mode","default":"all","examples":["none"]},
+	  "limited":{"allOf":[{"$ref":"#/definitions/JsonschemaGoTestDiscover"}],"description":"Limited mode","maxLength":3},
+	  "clear":{"anyOf":[{"type":"null"},{"$ref":"#/definitions/JsonschemaGoTestDiscover"}],"description":"Clear mode"}
+	}`, s.Properties)
+	assertjson.EqMarshal(t, `{"enum":["all","none"],"type":"string"}`, s.Definitions["JsonschemaGoTestDiscover"])
 }
 
 func TestReflector_Reflect_referenceInterceptors(t *testing.T) {

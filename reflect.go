@@ -1368,6 +1368,19 @@ func checkInlineValue(propertySchema *Schema, field reflect.StructField, tag str
 	return nil
 }
 
+// inferNullability checks Go semantic conditions and returns whether to allow null by default.
+//
+// Presence of `omitempty` field tag disables nullability inference for the reason that marshaled value
+// would be absent instead of having `null`. A schema that already allows `null` keeps it.
+//
+// Shared definitions (used by $ref) are not nullable by default, so that they can be set to nullable
+// where necessary with `"anyOf":[{"type":"null"},{"$ref":"..."}]` (see ReflectContext.EnvelopNullability).
+// For references, EnvelopNullability enables inference for pointers, slices and maps.
+//
+// Nullability cases for inline schemas include:
+//   - Array, slice accepts `null` as a value.
+//   - Object without properties, it is a map, and it accepts `null` as a value.
+//   - Pointer type, except *json.RawMessage.
 func inferNullability(prop *Schema, ft reflect.Type, omitEmpty, envelop bool) bool {
 	if prop.HasType(Null) {
 		return true
